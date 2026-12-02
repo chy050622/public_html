@@ -1234,14 +1234,16 @@ const Audio_ = (() => {
   const sylls = (s) => (s.match(/[가-힣]/g) || []).length + (s.match(/[0-9]/g) || []).length * 1.4;
   function cancelSpeech() { active = null; if (hasTTS) { try { synth.cancel(); } catch (_) { } } Audio_.setDuck(false); }
   /* 나레이션은 문장이 끝날 때까지 절대 자르지 않는다. 문장이 구간보다 길어지면 영상이 천천히 멈춰 기다린다(아래 frame 참고). */
-  function speak(c, idx) {
+  function speak(c, idx, retry = 0) {
     if (!hasTTS || !narrOn) return;
+    if (!voice) loadVoices();
     const u = new SpeechSynthesisUtterance(c.tts); u.lang = 'ko-KR'; if (voice) u.voice = voice;
     u.rate = clamp(speed, .85, 1.5); u.pitch = 1; u.volume = 1;
-    const me = { idx, callT: performance.now(), started: false };
+    const me = { idx, callT: performance.now(), started: false, utterance: u, retry };
     active = me;
     u.onstart = () => { if (active !== me) return; me.started = true; Audio_.setDuck(true); };
-    u.onend = u.onerror = () => { if (active === me) { active = null; Audio_.setDuck(false); } };
+    u.onend = () => { if (active === me) { active = null; Audio_.setDuck(false); } };
+    u.onerror = () => { if (active !== me) return; active = null; Audio_.setDuck(false); if (idx === 0 && !me.started && retry === 0 && playing && narrOn) { loadVoices(); speak(c, idx, 1); } };
     try { synth.speak(u); } catch (_) { active = null; }
   }
   function updateCue() {
@@ -1255,6 +1257,11 @@ const Audio_ = (() => {
   function narrationGate(adv) {
     if (!active || !narrOn || !hasTTS) return adv;
     const waited = performance.now() - active.callT;
+    if (!active.started && active.idx === 0) {
+      if (waited < 8000) return 0;
+      if (active.retry === 0) { cancelSpeech(); loadVoices(); speak(CUES[0], 0, 1); return 0; }
+      cancelSpeech(); setVoiceStatus('첫 음성 재생 실패 — 한국어 음성 설정을 확인해 주세요.', false); return adv;
+    }
     if (!active.started && waited > 2500) { cancelSpeech(); return adv; }      // 음성이 시작되지 않으면 포기(자막만)
     if (waited > 20000) { cancelSpeech(); return adv; }                        // 안전장치
     const c = CUES[active.idx]; if (!c) return adv;
@@ -1265,7 +1272,7 @@ const Audio_ = (() => {
   }
 
   /* ----- 재생 제어 ----- */
-  function startPlay(from) { started = true; $('#overlay').classList.add('hide'); Audio_.init(); Audio_.setBgm(bgmOn); Audio_.setSfx(sfxOn); if (from != null) t = from; if (t >= DURATION - .05) t = 0; Audio_.reset(t); cueIdx = -2; playing = true; lastTs = performance.now(); dirty = true; ui(); }
+  function startPlay(from) { if (hasTTS) { loadVoices(); try { synth.resume(); } catch (_) {} } started = true; $('#overlay').classList.add('hide'); Audio_.init(); Audio_.setBgm(bgmOn); Audio_.setSfx(sfxOn); if (from != null) t = from; if (t >= DURATION - .05) t = 0; Audio_.reset(t); cueIdx = -2; playing = true; lastTs = performance.now(); dirty = true; ui(); }
   function togglePlay(force) {
     if (!started) { if (force === false) return; return startPlay(t > 0.2 ? t : 0); }
     const want = typeof force === 'boolean' ? force : !playing;
